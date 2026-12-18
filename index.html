@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>tenniszip · 테니스 도구 모음</title>
+<meta name="description" content="테니스 치는 사람들을 위한 도구 모음. 코트 예약·참석자·정산을 한 곳에서 관리하는 테니스 캘린더.">
+<meta property="og:title" content="tenniszip">
+<meta property="og:description" content="코트 예약·참석자·정산을 한 곳에서. 테니스 캘린더">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700;800&display=swap">
+<style>
+  :root {
+    --bg: #FFFFFF; --soft: #F2F3F5; --line: #ECEEF1;
+    --fg: #1F2329; --fg2: #6B7280; --fg3: #9AA0A8;
+    --accent: #DDF77E; --on: #2F4200; --tint: #F3FCD6; --tint-fg: #4F7A08;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); font-family: "Noto Sans KR", system-ui, sans-serif; letter-spacing: -0.02em; -webkit-text-size-adjust: 100%; }
+  main { max-width: 520px; margin: 0 auto; padding: calc(40px + env(safe-area-inset-top, 0px)) 16px calc(40px + env(safe-area-inset-bottom, 0px)); display: grid; gap: 28px; }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand svg { width: 28px; height: 28px; }
+  .brand b { font-size: 20px; font-weight: 800; letter-spacing: -0.03em; }
+  .hero h1 { margin: 0; font-size: 24px; line-height: 1.35; font-weight: 800; }
+  .hero h1 span { color: var(--tint-fg); }
+  .hero p { margin: 10px 0 0; font-size: 13px; line-height: 1.6; color: var(--fg2); }
+  .list { display: grid; gap: 12px; }
+  .card { display: grid; gap: 12px; padding: 18px; border-radius: 20px; box-shadow: inset 0 0 0 1px var(--line); text-decoration: none; color: inherit; }
+  a.card:hover { box-shadow: inset 0 0 0 1.5px var(--tint-fg); }
+  .card .h { display: flex; align-items: center; gap: 10px; }
+  .card .h i { width: 40px; height: 40px; border-radius: 12px; background: var(--tint); display: grid; place-items: center; font-style: normal; font-size: 20px; flex: none; }
+  .card .h b { font-size: 16px; font-weight: 700; }
+  .card .h small { display: block; font-size: 12px; color: var(--fg2); font-weight: 400; margin-top: 2px; }
+  .tags { display: flex; flex-wrap: wrap; gap: 6px; }
+  .tags span { font-size: 11px; color: var(--fg2); background: var(--soft); border-radius: 999px; padding: 4px 10px; }
+  .go { justify-self: start; display: inline-flex; align-items: center; gap: 6px; height: 40px; padding: 0 18px; border-radius: 999px; background: var(--accent); color: var(--on); font-size: 14px; font-weight: 700; }
+  .card.soon { background: var(--soft); box-shadow: none; }
+  .card.soon .h i { background: #fff; }
+  .card.soon .h b { color: var(--fg2); }
+  footer { font-size: 11px; color: var(--fg3); line-height: 1.7; text-align: center; }
+  footer a { color: var(--fg2); }
+</style>
+<script>/* 개발 사이트(dev.tenniszip.com)나 내 컴퓨터에서 열면 DEV 표시 — 운영 사이트와 헷갈리지 않게 */
+(function () { var h = location.hostname; if (!/^dev\.|^localhost$|^127\./.test(h)) return;
+  document.title = "[DEV] " + document.title;
+  addEventListener("DOMContentLoaded", function () { var b = document.createElement("div"); b.textContent = "DEV";
+    b.style.cssText = "position:fixed;left:50%;top:calc(4px + env(safe-area-inset-top,0px));transform:translateX(-50%);z-index:2147483647;background:#E5484D;color:#fff;font:700 10px/1 system-ui,sans-serif;letter-spacing:.08em;padding:4px 8px;border-radius:999px;pointer-events:none;opacity:.92";
+    document.body.appendChild(b); }); })();</script>
+</head>
+<body>
+<main>
+  <div class="brand">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7.25" fill="#D5E36B"/><path d="M2.6 3.2C5.3 5 5.3 11 2.6 12.8M13.4 3.2C10.7 5 10.7 11 13.4 12.8" fill="none" stroke="#fff" stroke-width="1.3" stroke-linecap="round"/></svg>
+    <b>tenniszip</b>
+  </div>
+
+  <section class="hero">
+    <h1>테니스 치는 날,<br><span>필요한 건 여기 다 있어요</span></h1>
+    <p>코트 잡고, 사람 모으고, 정산하는 일.<br>단톡방과 메모장을 오가던 걸 한 곳에서 해요.</p>
+  </section>
+
+  <section class="list" aria-label="서비스">
+    <a class="card" href="cal/">
+      <div class="h"><i>📅</i><div><b>테니스 캘린더</b><small>코트 예약 · 참석자 · 정산을 한 번에</small></div></div>
+      <div class="tags"><span>남녀 인원 맞추기</span><span>사람별 정산</span><span>카톡 공유</span><span>구글 캘린더 연동</span></div>
+      <span class="go">캘린더 열기 →</span>
+    </a>
+    <div class="card soon">
+      <div class="h"><i>✨</i><div><b>더 많은 기능 준비 중</b><small>쓰면서 필요한 걸 하나씩 더해 갈게요</small></div></div>
+    </div>
+  </section>
+
+  <footer>© tenniszip · 로그인 없이도 바로 써 볼 수 있어요<br><a href="privacy/">개인정보처리방침</a> · <a href="terms/">이용약관</a> · <a href="mailto:tenniszippp@gmail.com">문의</a></footer>
+</main>
+</body>
+</html>

@@ -1,0 +1,74 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+
+    // 내 프로필(이름·성별·테마)과 내 일정은 로그인한 본인만 읽고 쓴다
+    match /users/{uid} {
+      allow read, write: if signedIn() && me() == uid;
+
+      match /events/{eventId} {
+        allow read, delete: if signedIn() && me() == uid;
+        allow create, update: if signedIn() && me() == uid
+                              && request.resource.data.date is string
+                              && request.resource.size() < 50 * 1024;
+      }
+      // 공유 일정에 남기는 나만 보는 메모
+      match /notes/{cid} {
+        allow read, delete: if signedIn() && me() == uid;
+        allow create, update: if signedIn() && me() == uid && request.resource.size() < 10 * 1024;
+      }
+    }
+
+    // 공유 일정: 참석자(members, 계정 번호 목록)만 읽고 고친다. owner = 주최자
+    match /courts/{cid} {
+      function data() { return request.resource.data; }
+      function old() { return resource.data; }
+      function okShape() {
+        return data().date is string && data().members is list && data().members.size() <= 40
+               && data().owner in data().members && request.resource.size() < 50 * 1024;
+      }
+
+      allow read: if signedIn() && me() in old().members;
+
+      // 처음 만들기: 만든 사람이 주최자이자 유일한 참석자
+      allow create: if signedIn() && data().owner == me() && data().members == [me()] && okShape();
+
+      // 참석자가 고치기: 주최자는 주최자만 넘길 수 있고, 참석자 목록은
+      // 그대로이거나 / 주최자가 사람을 빼거나 / 내가 나만 빼거나
+      allow update: if signedIn() && me() in old().members && okShape()
+        && (data().owner == old().owner || old().owner == me())
+        && (data().members == old().members
+            || (old().owner == me() && old().members.hasAll(data().members))
+            || data().members == old().members.removeAll([me()]));
+
+      // 참여 링크로 들어오기: 아직 참석자가 아닌 사람이 유효한 링크 코드로 자기만 더한다
+      allow update: if signedIn() && !(me() in old().members)
+        && data().diff(old()).affectedKeys().hasOnly(["members", "joinCode"])
+        && data().members.hasAll(old().members)
+        && data().members.size() == old().members.size() + 1
+        && me() in data().members
+        && data().members.size() <= 40
+        && get(/databases/$(database)/documents/invites/$(data().joinCode)).data.cid == cid
+        && get(/databases/$(database)/documents/invites/$(data().joinCode)).data.exp > request.time.toMillis();
+
+      // 지우기는 주최자만
+      allow delete: if signedIn() && old().owner == me();
+    }
+
+    // 참여 링크: 코드를 아는 사람은 미리보기를 볼 수 있다(목록 조회는 안 됨). 3시간짜리
+    match /invites/{code} {
+      allow get: if true;
+      allow create: if signedIn() && code.size() >= 12
+        && request.resource.data.by == me()
+        && request.resource.data.exp is int
+        && request.resource.data.exp <= request.time.toMillis() + 3 * 3600 * 1000 + 120000
+        && request.resource.size() < 20 * 1024
+        && me() in getAfter(/databases/$(database)/documents/courts/$(request.resource.data.cid)).data.members;
+      allow delete: if signedIn() && resource.data.by == me();
+    }
+
+    match /{document=**} { allow read, write: if false; }
+  }
+}
