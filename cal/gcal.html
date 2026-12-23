@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>구글 캘린더 연결</title>
+</head>
+<body>
+<p id="m">연결하는 중이에요…</p>
+<p><a href="/cal/">캘린더로 돌아가기</a></p>
+<script>
+/* 구글 동의 화면에서 돌아오는 곳. 1회용 코드를 캘린더 화면에 넘기고 닫는다 (확인은 캘린더 화면과 서버가 한다) */
+(function () {
+  var q = new URLSearchParams(location.search);
+  var d = { state: q.get("state") || "", code: q.get("code") || "", error: q.get("error") || "" };
+  history.replaceState(null, "", location.pathname);
+  try { localStorage.setItem("tc-gcode", JSON.stringify(d)); } catch (e) {}
+  if (d.state.slice(0, 2) === "r.") { location.replace("/cal/"); return; }
+  try { if (window.opener) window.opener.postMessage({ tcg: d }, location.origin); } catch (e) {}
+  window.close();
+  setTimeout(function () { document.getElementById("m").textContent = "이 창을 닫고 캘린더로 돌아가 주세요."; }, 800);
+})();
+</script>
+</body>
+</html>

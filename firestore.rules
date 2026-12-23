@@ -1,0 +1,561 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+
+    // 내 프로필(이름·성별·테마)과 내 일정은 로그인한 본인만 읽고 쓴다
+    match /users/{uid} {
+      allow read, write: if signedIn() && me() == uid;
+
+      match /events/{eventId} {
+        allow read, delete: if signedIn() && me() == uid;
+        allow create, update: if signedIn() && me() == uid
+                              && request.resource.data.date is string
+                              && request.resource.size() < 50 * 1024;
+      }
+      // 공유 일정에 남기는 나만 보는 메모
+      match /notes/{cid} {
+        allow read, delete: if signedIn() && me() == uid;
+        allow create, update: if signedIn() && me() == uid && request.resource.size() < 10 * 1024;
+      }
+      // 대진표 '내 대진' 목록: 내가 만들거나 들어간 대진 id 만 적어 둔다 (권한은 대진 멤버 문서가 정함)
+      match /brackets/{b} {
+        allow read, delete: if signedIn() && me() == uid;
+        allow create, update: if signedIn() && me() == uid && request.resource.data.keys().hasOnly(['at']);
+      }
+    }
+
+    // 공유 일정: 참석자(members, 계정 번호 목록)만 읽고 고친다. owner = 주최자
+    match /courts/{cid} {
+      function data() { return request.resource.data; }
+      function old() { return resource.data; }
+      function okShape() {
+        return data().date is string && data().members is list && data().members.size() <= 40
+               && data().owner in data().members && request.resource.size() < 50 * 1024;
+      }
+
+      allow read: if signedIn() && me() in old().members;
+
+      // 처음 만들기: 만든 사람이 주최자이자 유일한 참석자
+      allow create: if signedIn() && data().owner == me() && data().members == [me()] && okShape();
+
+      // 사람 구하기: 신청한 사람 한 명을 수락하면서 더한다 (같은 묶음에서 그 신청이 '수락'이 되어야 함)
+      function rcAsk(u) { return /databases/$(database)/documents/asks/$(cid + '_' + u); }
+      function rcAccepted(ms) {
+        return ms.hasAll(old().members) && ms.size() == old().members.size() + 1
+          && rcAdded(ms.removeAll(old().members)[0]);
+      }
+      function rcAdded(u) {
+        return get(rcAsk(u)).data.by == u && get(rcAsk(u)).data.host == me() && getAfter(rcAsk(u)).data.st == 'yes';
+      }
+
+      // 참석자가 고치기: 주최자는 주최자만 넘길 수 있고, 참석자 목록은
+      // 그대로이거나 / 주최자가 사람을 빼거나 / 주최자가 신청을 수락하거나 / 내가 나만 빼거나
+      allow update: if signedIn() && me() in old().members && okShape()
+        && (data().owner == old().owner || old().owner == me())
+        && (data().members == old().members
+            || (old().owner == me() && old().members.hasAll(data().members))
+            || (old().owner == me() && rcAccepted(data().members))
+            || data().members == old().members.removeAll([me()]));
+
+      // 참여 링크로 들어오기: 아직 참석자가 아닌 사람이 유효한 링크 코드로 자기만 더한다
+      allow update: if signedIn() && !(me() in old().members)
+        && data().diff(old()).affectedKeys().hasOnly(["members", "joinCode"])
+        && data().members.hasAll(old().members)
+        && data().members.size() == old().members.size() + 1
+        && me() in data().members
+        && data().members.size() <= 40
+        && get(/databases/$(database)/documents/invites/$(data().joinCode)).data.cid == cid
+        && get(/databases/$(database)/documents/invites/$(data().joinCode)).data.exp > request.time.toMillis();
+
+      // 지우기는 주최자만
+      allow delete: if signedIn() && old().owner == me();
+    }
+
+    // 참여 링크: 코드를 아는 사람은 미리보기를 볼 수 있다(목록 조회는 안 됨). 3시간짜리
+    match /invites/{code} {
+      allow get: if true;
+      allow create: if signedIn() && code.size() >= 12
+        && request.resource.data.by == me()
+        && request.resource.data.exp is int
+        && request.resource.data.exp <= request.time.toMillis() + 3 * 3600 * 1000 + 120000
+        && request.resource.size() < 20 * 1024
+        && me() in getAfter(/databases/$(database)/documents/courts/$(request.resource.data.cid)).data.members;
+      allow delete: if signedIn() && resource.data.by == me();
+    }
+
+    // 친구: 두 사람에 문서 하나(id = 작은 계정번호_큰 계정번호). ok 가 false 면 요청 중(by 가 to 에게 보냄)
+    function frPhoto(p) { return p is string && (p == '' || p.size() <= 500 && p.matches('https://lh[0-9]+[.]googleusercontent[.]com/.+')); }
+    match /friends/{pid} {
+      function fd() { return request.resource.data; }
+      function fo() { return resource.data; }
+      function frWho(m) { return m.keys().hasOnly(fd().uids); }
+      function frName(u) { return fd().names[u] is string && fd().names[u].size() > 0 && fd().names[u].size() <= 40 && fd().genders[u] in ['F', 'M', '']; }
+      function frShape() {
+        return fd().keys().hasOnly(['uids', 'by', 'to', 'ok', 'names', 'genders', 'photos', 'at', 'code', 'news'])
+          && fd().uids is list && fd().uids.size() == 2 && fd().uids[0] < fd().uids[1]
+          && pid == fd().uids[0] + '_' + fd().uids[1]
+          && fd().by in fd().uids && fd().to in fd().uids && fd().by != fd().to
+          && fd().ok is bool && fd().at is int
+          && frWho(fd().names) && frWho(fd().genders) && frName(fd().uids[0]) && frName(fd().uids[1])
+          && frWho(frPhotos(fd())) && frPhoto(frPhotos(fd()).get(fd().uids[0], '')) && frPhoto(frPhotos(fd()).get(fd().uids[1], ''));
+      }
+      // 프로필 사진: 구글 주소만. 요청할 때는 내 사진만, 친구 링크로 맺을 때는 링크에 든 상대 사진까지
+      function frPhotos(d) { return d.get('photos', {}); }
+      // 친구 링크: from 이 만든, 아직 살아 있는 코드
+      function frLink(from) {
+        return fd().code is string
+          && get(/databases/$(database)/documents/friendInvites/$(fd().code)).data.by == from
+          && get(/databases/$(database)/documents/friendInvites/$(fd().code)).data.exp > request.time.toMillis();
+      }
+      // news: '친구가 됐어요' 를 알려 줄 사람 번호. 보고 나면 그 사람이 비운다
+      function frNews(to) { return fd().get('news', '') in ['', to]; }
+      function frDiff() { return fd().diff(fo()).affectedKeys(); }
+      function frMineOnly() {
+        return fd().names.diff(fo().names).affectedKeys().hasOnly([me()])
+          && fd().genders.diff(fo().genders).affectedKeys().hasOnly([me()])
+          && frPhotos(fd()).diff(frPhotos(fo())).affectedKeys().hasOnly([me()]);
+      }
+
+      allow get: if signedIn() && me() in pid.split('_');
+      allow list: if signedIn() && (me() in fo().uids || fo().to == me() || fo().news == me());
+
+      // 요청 보내기(ok 는 false) / 상대가 보낸 친구 링크로 바로 친구 되기
+      allow create: if signedIn() && frShape() && fd().by == me()
+        && (fd().ok == false && !('code' in fd()) && !('news' in fd()) && frPhotos(fd()).keys().hasOnly([me()])
+            || fd().ok == true && frLink(fd().to) && frNews(fd().to)
+              && frPhotos(fd()).get(fd().to, '') == get(/databases/$(database)/documents/friendInvites/$(fd().code)).data.get('photo', ''));
+      // 받은 요청 수락 / 요청 중에 상대의 친구 링크를 누름 / 내 이름·성별·사진 바꾸기
+      allow update: if signedIn() && me() in fo().uids && frShape() && frMineOnly()
+        && (fo().ok == false && fo().to == me() && fd().ok == true && frDiff().hasOnly(['ok', 'at', 'names', 'genders', 'photos', 'news']) && frNews(fo().by)
+            || fo().ok == false && fo().by == me() && fd().ok == true && frDiff().hasOnly(['ok', 'at', 'names', 'genders', 'photos', 'code', 'news']) && frLink(fo().to) && frNews(fo().to)
+            || frDiff().hasOnly(['names', 'genders', 'photos'])
+            || frDiff().hasOnly(['news']) && fo().news == me() && fd().news == '');
+      // 거절·요청 취소·친구 삭제
+      allow delete: if signedIn() && me() in fo().uids;
+    }
+
+    // 친구 링크: 코드를 아는 사람은 보낸 사람 이름과 사진을 볼 수 있다(목록은 만든 사람만). 24시간짜리
+    match /friendInvites/{code} {
+      allow get: if true;
+      allow list: if signedIn() && resource.data.by == me();
+      allow create: if signedIn() && code.size() >= 12
+        && request.resource.data.keys().hasOnly(['by', 'from', 'gender', 'photo', 'exp'])
+        && request.resource.data.by == me()
+        && request.resource.data.from is string && request.resource.data.from.size() <= 40
+        && frPhoto(request.resource.data.get('photo', ''))
+        && request.resource.data.exp is int
+        && request.resource.data.exp <= request.time.toMillis() + 24 * 3600 * 1000 + 120000
+        && request.resource.size() < 2 * 1024;
+      allow delete: if signedIn() && resource.data.by == me();
+    }
+
+    // 사람 구하기 글: 일정 하나에 하나(id = 공유 일정 id). 올린 사람과 to 에 적힌 친구만 읽는다.
+    // people 에는 계정 번호와 가린 이름('박○○')만 있어서, 친구가 아닌 사람의 이름은 새지 않는다
+    match /posts/{cid} {
+      function pd() { return request.resource.data; }
+      function postShape() {
+        return pd().keys().hasOnly(['by', 'from', 'gender', 'photo', 'to', 'scope', 'at', 'date', 'ev', 'left', 'got', 'people', 'say'])
+          && pd().by == me() && pd().scope == 'friends'
+          && pd().from is string && pd().from.size() > 0 && pd().from.size() <= 40
+          && pd().gender in ['F', 'M', ''] && frPhoto(pd().photo)
+          && pd().to is list && pd().to.size() <= 500
+          && pd().at is int && pd().date is string && pd().ev is map && pd().left is map && pd().got is int
+          && pd().people is list && pd().people.size() <= 60
+          && pd().say is string && pd().say.size() <= 200
+          && request.resource.size() < 40 * 1024
+          && getAfter(/databases/$(database)/documents/courts/$(cid)).data.owner == me();
+      }
+      allow read: if signedIn() && (resource.data.by == me() || me() in resource.data.to);
+      allow create: if signedIn() && postShape();
+      allow update: if signedIn() && resource.data.by == me() && postShape();
+      allow delete: if signedIn() && resource.data.by == me();
+    }
+
+    // 사람 구하기 신청: id = 글id_신청한 사람. 신청한 사람(by)과 올린 사람(host)만 읽는다
+    // st: wait 기다림 · yes 수락 · full 그 성별 자리가 참(다시 비면 wait) · no 마감·거절
+    match /asks/{aid} {
+      function ad() { return request.resource.data; }
+      function ao() { return resource.data; }
+      function askDiff() { return ad().diff(ao()).affectedKeys(); }
+      function askShape() {
+        return ad().keys().hasOnly(['cid', 'by', 'host', 'from', 'name', 'gender', 'photo', 'at', 'st', 'seen', 'date', 'ev'])
+          && ad().name is string && ad().name.size() > 0 && ad().name.size() <= 40
+          && ad().from is string && ad().from.size() <= 40
+          && ad().gender in ['F', 'M', ''] && frPhoto(ad().photo)
+          && ad().at is int && ad().seen is bool && ad().date is string && ad().ev is map
+          && request.resource.size() < 4 * 1024;
+      }
+      function askPost() { return get(/databases/$(database)/documents/posts/$(ad().cid)).data; }
+      function pairId(a, b) { return a < b ? a + '_' + b : b + '_' + a; }
+      allow read: if signedIn() && (ao().by == me() || ao().host == me());
+      // 신청: 글이 보이는, 서로 수락한 친구만 자기 이름으로
+      allow create: if signedIn() && askShape() && ad().by == me() && aid == ad().cid + '_' + me()
+        && ad().st == 'wait' && ad().seen == false
+        && ad().at <= request.time.toMillis() + 120000 && ad().at >= request.time.toMillis() - 600000
+        && askPost().by == ad().host && ad().host != me() && me() in askPost().to
+        && get(/databases/$(database)/documents/friends/$(pairId(me(), ad().host))).data.ok == true;
+      // 올린 사람: 상태와 일정 요약만 / 신청한 사람: 수락 소식 봤음, 내 이름·성별·사진
+      allow update: if signedIn() && askShape()
+        && (ao().host == me() && askDiff().hasOnly(['st', 'date', 'ev', 'from']) && ad().st in ['wait', 'yes', 'full', 'no']
+            || ao().by == me() && askDiff().hasOnly(['seen', 'name', 'gender', 'photo']));
+      // 신청 취소 / 지난 글 정리
+      allow delete: if signedIn() && (ao().by == me() || ao().host == me());
+    }
+
+
+    // ===============================================================
+    // 대진표 (/bracket/). 예전 대진 전용 프로젝트(tennis-bracket-35c47)의 규칙을 옮겨 왔다.
+    // 캘린더 참여 링크(invites)와 겹치지 않게 대진 초대 코드는 bracketInvites 에 둔다.
+    // 역할: host(주최자) · co(공동 운영자) · player(참가자) · viewer(관전자), 운영진 = host + co
+    // ===============================================================
+
+
+    // ---------------------------------------------------------------
+    // 공통 함수
+    // ---------------------------------------------------------------
+    function uid() { return request.auth.uid; }
+    // 구글 등 실제 계정. 공개 보기용 익명 로그인은 제외한다.
+    function isAccount() {
+      return signedIn() && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+
+    function bracketPath(b) { return /databases/$(database)/documents/brackets/$(b); }
+    function memberPath(b, u) { return /databases/$(database)/documents/brackets/$(b)/members/$(u); }
+    function linksPath(b) { return /databases/$(database)/documents/brackets/$(b)/private/links; }
+    function staffLinksPath(b) { return /databases/$(database)/documents/brackets/$(b)/private/staffLinks; }
+    // 역할별 초대 코드가 들어 있는 문서: 운영자 초대는 운영진만 읽는 staffLinks, 나머지는 links
+    function codeDocAfter(b, role) { return role == 'co' ? getAfter(staffLinksPath(b)) : getAfter(linksPath(b)); }
+    function codeDoc(b, role) { return role == 'co' ? get(staffLinksPath(b)) : get(linksPath(b)); }
+    function guestPath(b, u) { return /databases/$(database)/documents/brackets/$(b)/guests/$(u); }
+
+    // 읽기용: 지금 상태 기준
+    function roleIn(b, roles) {
+      return isAccount() && exists(memberPath(b, uid()))
+        && get(memberPath(b, uid())).data.role in roles;
+    }
+    function isMember(b) { return roleIn(b, ['host', 'co', 'player', 'viewer']); }
+    function isHost(b) { return roleIn(b, ['host']); }
+    function alive(b) { return get(bracketPath(b)).data.deletedAt == null; }
+
+    // 쓰기용: 이번 쓰기(배치 포함)가 끝난 뒤 상태 기준.
+    // 새 대진을 만드는 배치에서는 대진·멤버 문서가 아직 없으므로 getAfter로 봐야 한다.
+    function roleAfterIn(b, roles) {
+      return isAccount() && existsAfter(memberPath(b, uid()))
+        && getAfter(memberPath(b, uid())).data.role in roles;
+    }
+    function staffAfter(b) { return roleAfterIn(b, ['host', 'co']); }
+    function scorerAfter(b) { return roleAfterIn(b, ['host', 'co', 'player']); }
+    function aliveAfter(b) {
+      return existsAfter(bracketPath(b)) && getAfter(bracketPath(b)).data.deletedAt == null;
+    }
+
+    // 공개 보기: 익명 로그인한 게스트가 공개 코드를 적은 통행증(guests/{uid})을 갖고 있고,
+    // 그 코드가 지금 공개 코드와 같고, 공개 보기가 켜져 있어야 한다.
+    // 재발급하면 코드가 달라져 이전 링크로 만든 통행증은 바로 무효가 된다.
+    function guestOk(b) {
+      return signedIn() && exists(guestPath(b, uid()))
+        && get(linksPath(b)).data.public.enabled == true
+        && get(guestPath(b, uid())).data.code == get(linksPath(b)).data.public.code;
+    }
+
+    function canRead(b) {
+      return (isMember(b) && (alive(b) || isHost(b))) || (guestOk(b) && alive(b));
+    }
+
+    function isStr(v, max) { return v is string && v.size() <= max; }
+    function optTime(v) { return v == null || v is timestamp; }
+
+    // ---------------------------------------------------------------
+    // 초대 코드 조회: /join/<코드> 를 열었을 때 대진 이름·날짜·역할을 보여 주는 용도.
+    // 코드를 아는 사람만 단건 조회(get). 목록 조회는 막는다.
+    // 실제 참여 허가는 brackets/{b}/private/links 의 코드와 대조해서 한다.
+    // ---------------------------------------------------------------
+    match /bracketInvites/{code} {
+      allow get: if signedIn();
+      allow list: if false;
+      allow create: if staffAfter(request.resource.data.bracketId)
+        && request.resource.data.keys().hasOnly(['bracketId', 'role', 'title', 'date', 'createdAt'])
+        && request.resource.data.role in ['co', 'player', 'viewer']
+        && codeDocAfter(request.resource.data.bracketId, request.resource.data.role).data[request.resource.data.role].code == code;
+      allow update: if staffAfter(resource.data.bracketId)
+        && changed().hasOnly(['title', 'date']);
+      allow delete: if staffAfter(resource.data.bracketId);
+    }
+
+    // ---------------------------------------------------------------
+    // "내 대진" 목록: collectionGroup('members').where('uid', '==', 내 uid)
+    // ---------------------------------------------------------------
+    match /{path=**}/members/{memberId} {
+      allow read: if signedIn() && resource.data.uid == uid();
+    }
+
+    // ---------------------------------------------------------------
+    // 대진
+    // ---------------------------------------------------------------
+    match /brackets/{b} {
+      function validBracket(d) {
+        return isStr(d.title, 60) && isStr(d.date, 10)
+          && d.status in ['ready', 'live', 'done']
+          && d.ownerUid is string
+          && d.settings is map
+          && optTime(d.deletedAt);
+      }
+
+      allow get: if canRead(b);
+      allow list: if false;
+
+      // 새 대진 만들기: 로그인한 누구나. 같은 배치에서 본인을 host 멤버로 넣어야 한다.
+      allow create: if isAccount()
+        && request.resource.data.ownerUid == uid()
+        && request.resource.data.deletedAt == null
+        && validBracket(request.resource.data)
+        && getAfter(memberPath(b, uid())).data.role == 'host';
+
+      // 운영진: 이름·날짜·방식·다시 섞기·종료 처리. 주인과 삭제 표시는 못 바꾼다.
+      allow update: if staffAfter(b) && resource.data.deletedAt == null
+        && !changed().hasAny(['ownerUid', 'deletedAt', 'createdAt'])
+        && validBracket(request.resource.data);
+
+      // 주최자 넘기기: 같은 배치에서 상대를 host로, 나를 co로 바꾼다.
+      allow update: if isHost(b) && resource.data.deletedAt == null
+        && changed().hasOnly(['ownerUid', 'updatedAt', 'updatedBy'])
+        && request.resource.data.ownerUid != uid()
+        && getAfter(memberPath(b, request.resource.data.ownerUid)).data.role == 'host'
+        && getAfter(memberPath(b, uid())).data.role == 'co';
+
+      // 자동 승계: 주최자 멤버 문서가 사라졌으면 공동 운영자가 주최자를 이어받는다.
+      // ("가장 먼저 지정된 공동 운영자" 순서는 앱에서 고른다.)
+      allow update: if roleIn(b, ['co']) && resource.data.deletedAt == null
+        && !exists(memberPath(b, resource.data.ownerUid))
+        && changed().hasOnly(['ownerUid', 'updatedAt', 'updatedBy'])
+        && request.resource.data.ownerUid == uid()
+        && getAfter(memberPath(b, uid())).data.role == 'host';
+
+      // 삭제(휴지통으로) · 되살리기: 주최자만. deletedAt 만 바꾼다.
+      allow update: if isHost(b)
+        && changed().hasOnly(['deletedAt', 'updatedAt', 'updatedBy'])
+        && optTime(request.resource.data.deletedAt);
+
+      // 완전 삭제: 주최자만 (휴지통 30일 뒤 정리용)
+      allow delete: if isHost(b);
+
+      // ---------------- 멤버십 ----------------
+      match /members/{memberId} {
+        function validMember(d) {
+          return d.keys().hasOnly(['uid', 'role', 'displayName', 'photoURL', 'joinedAt', 'coAt', 'playerId', 'viaCode', 'src'])
+            && d.uid == memberId
+            && (!('src' in d) || d.src == null || isStr(d.src, 64))
+            && d.role in ['host', 'co', 'player', 'viewer']
+            && isStr(d.displayName, 60);
+        }
+
+        function joinCodeOk(role, code) {
+          return codeDoc(b, role).data[role].active == true
+            && codeDoc(b, role).data[role].code == code
+            && (codeDoc(b, role).data[role].expiresAt == null
+                || request.time < codeDoc(b, role).data[role].expiresAt);
+        }
+
+        allow read: if isMember(b) && (alive(b) || isHost(b));
+
+        // (1) 대진을 만들면서 본인을 주최자로
+        allow create: if isAccount() && memberId == uid()
+          && validMember(request.resource.data)
+          && request.resource.data.role == 'host'
+          && !exists(bracketPath(b))
+          && getAfter(bracketPath(b)).data.ownerUid == uid();
+
+        // (2) 초대 코드로 참여: 운영자·참가자·관전자 링크. 운영자는 coAt(승계 순서)에 지금 시각을 넣는다.
+        allow create: if isAccount() && memberId == uid()
+          && validMember(request.resource.data)
+          && request.resource.data.role in ['co', 'player', 'viewer']
+          && request.resource.data.playerId == null
+          && (request.resource.data.role == 'co'
+              ? request.resource.data.coAt == request.time
+              : request.resource.data.coAt == null)
+          && alive(b)
+          && joinCodeOk(request.resource.data.role, request.resource.data.viaCode);
+
+        // 운영진이 다른 멤버 관리: 공동 운영자 지정/해제, 참가자↔관전자, 선수 연결 해제.
+        // 주최자는 누구도 강등할 수 없다.
+        allow update: if staffAfter(b) && alive(b)
+          && memberId != uid()
+          && resource.data.role != 'host'
+          && request.resource.data.role in ['co', 'player', 'viewer']
+          && changed().hasOnly(['role', 'coAt', 'playerId'])
+          && (!changed().hasAny(['playerId']) || request.resource.data.playerId == null);
+
+        // 주최자 넘기기 (받는 사람 문서)
+        allow update: if isHost(b) && alive(b)
+          && memberId != uid()
+          && changed().hasOnly(['role', 'coAt'])
+          && request.resource.data.role == 'host'
+          && getAfter(bracketPath(b)).data.ownerUid == memberId;
+
+        // 주최자 넘기기 (넘기는 사람 본인 문서: host → co)
+        allow update: if memberId == uid() && resource.data.role == 'host'
+          && changed().hasOnly(['role', 'coAt'])
+          && request.resource.data.role == 'co'
+          && getAfter(bracketPath(b)).data.ownerUid != uid();
+
+        // 자동 승계 (이어받는 공동 운영자 본인 문서: co → host)
+        allow update: if memberId == uid() && resource.data.role == 'co'
+          && changed().hasOnly(['role'])
+          && request.resource.data.role == 'host'
+          && !exists(memberPath(b, get(bracketPath(b)).data.ownerUid))
+          && getAfter(bracketPath(b)).data.ownerUid == uid();
+
+        // 본인: 내 캘린더 일정 연결(src)만 바꾸기 — 관전자도 가능
+        allow update: if memberId == uid() && isAccount()
+          && changed().hasOnly(['src'])
+          && (request.resource.data.src == null || isStr(request.resource.data.src, 64));
+
+        // 본인: 표시 이름·사진 갱신, "이게 나예요" 선수 연결/해제 (관전자는 연결 불가)
+        allow update: if memberId == uid() && isAccount()
+          && changed().hasOnly(['displayName', 'photoURL', 'playerId'])
+          && isStr(request.resource.data.displayName, 60)
+          && (!changed().hasAny(['playerId'])
+              || request.resource.data.playerId == null
+              || (resource.data.role in ['host', 'co', 'player']
+                  && getAfter(/databases/$(database)/documents/brackets/$(b)/players/$(request.resource.data.playerId)).data.linkedUid == uid()
+                  // 계정당 선수 하나: 다른 선수로 바꿀 때는 이전 선수 연결도 같은 배치에서 풀어야 한다
+                  && (resource.data.playerId == null
+                      || resource.data.playerId == request.resource.data.playerId
+                      || getAfter(/databases/$(database)/documents/brackets/$(b)/players/$(resource.data.playerId)).data.linkedUid != uid())));
+
+        // 탈퇴(본인, 주최자 제외) · 내보내기(운영진, 주최자 제외)
+        // 대진이 삭제 표시됐거나 없어졌으면 주최자가 정리할 수 있다.
+        allow delete: if memberId == uid() && resource.data.role != 'host';
+        allow delete: if staffAfter(b) && resource.data.role != 'host';
+        allow delete: if memberId == uid() && !exists(bracketPath(b));
+        allow delete: if isHost(b) && !alive(b);
+      }
+
+      // ---------------- 초대·공개 링크 코드 (비밀) ----------------
+      // { player:{code,active,expiresAt}, viewer:{code,active,expiresAt}, public:{code,enabled} }
+      // 멤버는 누구나(관전자 포함) 읽어서 링크를 공유할 수 있다. 재발급·중지는 운영진만.
+      match /private/{docId} {
+        allow read: if docId == 'links' && isMember(b) && (alive(b) || isHost(b));
+        allow create, update: if docId == 'links' && staffAfter(b) && aliveAfter(b)
+          && request.resource.data.keys().hasOnly(['player', 'viewer', 'public'])
+          && request.resource.data.player.code is string && request.resource.data.player.code.size() >= 16
+          && request.resource.data.viewer.code is string && request.resource.data.viewer.code.size() >= 16
+          && request.resource.data.public.code is string && request.resource.data.public.code.size() >= 16
+          && request.resource.data.player.active is bool
+          && request.resource.data.viewer.active is bool
+          && request.resource.data.public.enabled is bool
+          && optTime(request.resource.data.player.expiresAt)
+          && optTime(request.resource.data.viewer.expiresAt);
+        allow delete: if isHost(b) && !alive(b);
+      }
+      // 운영자 초대 코드: 운영진(주최자·운영자)만 읽고 만든다. { co:{code,active,expiresAt} }
+      match /private/staffLinks {
+        allow read: if roleIn(b, ['host', 'co']) && (alive(b) || isHost(b));
+        allow create, update: if staffAfter(b) && aliveAfter(b)
+          && request.resource.data.keys().hasOnly(['co'])
+          && request.resource.data.co.code is string && request.resource.data.co.code.size() >= 16
+          && request.resource.data.co.active is bool
+          && optTime(request.resource.data.co.expiresAt);
+        allow delete: if isHost(b) && !alive(b);
+      }
+
+      // ---------------- 공개 보기 통행증 (익명 게스트) ----------------
+      match /guests/{guestId} {
+        allow read: if (signedIn() && guestId == uid()) || isHost(b);  // 주최자: 오래된 대진 정리용
+        allow create, update: if signedIn() && guestId == uid()
+          && request.resource.data.keys().hasOnly(['code', 'createdAt'])
+          && alive(b)
+          && get(linksPath(b)).data.public.enabled == true
+          && request.resource.data.code == get(linksPath(b)).data.public.code;
+        allow delete: if (signedIn() && guestId == uid()) || staffAfter(b);
+      }
+
+      // ---------------- 선수 (계정과 별개인 이름) ----------------
+      match /players/{pid} {
+        function validPlayer(d) {
+          return isStr(d.name, 30) && d.name.size() > 0
+            && d.gender in ['F', 'M']
+            && (d.get('linkedUid', null) == null || d.linkedUid is string);
+        }
+        allow read: if canRead(b);
+        allow create: if staffAfter(b) && aliveAfter(b) && validPlayer(request.resource.data);
+        allow update: if staffAfter(b) && aliveAfter(b) && validPlayer(request.resource.data);
+        // 본인 연결: 비어 있는 선수에 나를 연결 (같은 배치에서 내 멤버 문서 playerId 도 이 선수로)
+        allow update: if roleAfterIn(b, ['player']) && alive(b)
+          && changed().hasOnly(['linkedUid'])
+          && resource.data.linkedUid == null
+          && request.resource.data.linkedUid == uid()
+          && getAfter(memberPath(b, uid())).data.playerId == pid;
+        // 본인 연결 해제
+        allow update: if roleAfterIn(b, ['player']) && alive(b)
+          && changed().hasOnly(['linkedUid'])
+          && resource.data.linkedUid == uid()
+          && request.resource.data.linkedUid == null;
+        allow delete: if staffAfter(b);
+      }
+
+      // ---------------- 경기 일정 + 점수 ----------------
+      match /matches/{mid} {
+        function scoreKeys() { return ['scoreA', 'scoreB', 'version', 'updatedBy', 'updatedAt']; }
+        function validScore(v) { return v == null || (v is int && v >= 0 && v <= 99); }
+        function touchesScore() { return changed().hasAny(['scoreA', 'scoreB']); }
+        // 동시 수정 방지 + 수정 기록:
+        // version 을 정확히 1 올리고, 같은 배치에서 history/{새 version} 을 남겨야 한다.
+        // 두 사람이 같은 version 을 보고 저장하면 나중 사람은 거절된다.
+        function scoreWriteOk() {
+          return request.resource.data.version == resource.data.version + 1
+            && request.resource.data.updatedBy == uid()
+            && request.resource.data.updatedAt == request.time
+            && validScore(request.resource.data.scoreA)
+            && validScore(request.resource.data.scoreB)
+            && existsAfter(/databases/$(database)/documents/brackets/$(b)/matches/$(mid)/history/$(string(request.resource.data.version)));
+        }
+        function validMatch(d) {
+          return d.round is int && d.court is int
+            && d.sideA is list && d.sideB is list
+            && d.sideA.size() <= 2 && d.sideB.size() <= 2
+            && validScore(d.scoreA) && validScore(d.scoreB)
+            && d.version is int;
+        }
+
+        allow read: if canRead(b);
+
+        // 운영진: 일정 만들기·고치기·지우기 (다시 섞기). 종료 후 점수 수정도 운영진만.
+        allow create: if staffAfter(b) && aliveAfter(b)
+          && validMatch(request.resource.data) && request.resource.data.version == 0;
+        allow update: if staffAfter(b) && alive(b)
+          && validMatch(request.resource.data)
+          && (touchesScore() ? scoreWriteOk() : request.resource.data.version == resource.data.version);
+        allow delete: if staffAfter(b);
+
+        // 참가자: 진행 중인 대진의 모든 경기 점수 입력·수정.
+        // 지우기(둘 다 비우기)는 마지막으로 입력한 사람이 본인일 때만.
+        allow update: if roleAfterIn(b, ['player']) && alive(b)
+          && get(bracketPath(b)).data.status != 'done'
+          && changed().hasOnly(scoreKeys())
+          && scoreWriteOk()
+          && (request.resource.data.scoreA != null || request.resource.data.scoreB != null
+              || resource.data.updatedBy == uid());
+
+        // 수정 기록: 누가 언제 무엇을. 남기기만 하고 고칠 수 없다.
+        match /history/{hid} {
+          allow read: if isMember(b) && (alive(b) || isHost(b));
+          allow create: if scorerAfter(b)
+            && request.resource.data.keys().hasOnly(['scoreA', 'scoreB', 'prevA', 'prevB', 'by', 'at'])
+            && request.resource.data.by == uid()
+            && request.resource.data.at == request.time
+            && hid == string(getAfter(/databases/$(database)/documents/brackets/$(b)/matches/$(mid)).data.version)
+            // 같은 배치에서 경기 점수가 실제로 바뀌어야 한다
+            && getAfter(/databases/$(database)/documents/brackets/$(b)/matches/$(mid)).data.updatedAt == request.time;
+          allow update: if false;
+          allow delete: if staffAfter(b);
+        }
+      }
+    }
+
+    match /{document=**} { allow read, write: if false; }
+  }
+}

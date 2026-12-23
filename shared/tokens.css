@@ -1,0 +1,54 @@
+/* tenniszip 공통 바탕: 색·글꼴·기본 태그. 캘린더·허브·대진표가 같이 쓴다.
+   테마를 고르면 --accent 등이 바뀐다(캘린더 applyTheme). */
+  /* ── 색: 흰 바탕 + 파스텔 라임 포인트 ─────────────────────────
+     accent      채우는 색 (고른 날짜, 등록 버튼)
+     on          accent 위 글씨
+     accent-text 흰 바탕 위에 쓰는 라임 계열 글자색 (오늘, D-day)
+     tint        아주 연한 라임 바탕 (달력 칸 일정, 정산 완료) */
+  :root {
+    color-scheme: light;
+    --bg: #FFFFFF;
+    --soft: #F3F4F6;
+    --line: #E9EBEE;
+    --line2: #DADDE2;  /* 보조 버튼 테두리 */
+    --fg: #1F2329;
+    --fg2: #6B7280;
+    --fg3: #A9AFB8;
+    --accent: #DDF77E;
+    --on: #2F4200;
+    --accent-text: #6A9A10;
+    --tint: #F3FCD6;
+    --tint-fg: #4F7A08;
+    --fab-sh: rgba(140, 200, 30, .5);
+    --sun: #D4605A;
+    --sat: #5F7FA8;
+    /* 여백 단계 — 이 값들만 쓴다 */
+    --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px;
+    /* 모서리 */
+    --r-ctl: 12px;   /* 입력칸·탭·작은 버튼 */
+    --r-card: 14px;  /* 카드·안내 띠·큰 버튼 */
+    --r-sheet: 20px; /* 바닥 시트 */
+    --r-pill: 999px; /* 칩·알약 버튼 */
+    --sans: "Noto Sans KR", -apple-system, "Apple SD Gothic Neo", system-ui, sans-serif;
+  }
+  /* 글자 위계 (굵기는 400·500·700만)
+     월 제목 20/700 > 날짜 제목 16/700 > 코트명 15/700 > 시간 13/500 > 유형 12/400 > 참석자·정산 11/500
+     여백 (4·8·12·16·24)
+     큰 덩어리 사이 24 / 덩어리 안 제목→내용, 카드↔카드 12 / 카드 안쪽 16 / 카드 안 줄 8 / 칩 사이 6
+     카드 밖 글줄은 좌우 4 들여쓰기 */
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html { touch-action: manipulation; }
+  /* 홈 화면 앱에서 상태바(시간·배터리) 뒤로 내용이 비쳐 블러가 생기지 않게, 그 자리를 흰 띠로 덮는다 */
+  body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); background: var(--bg); z-index: 25; } /* 버튼을 빠르게 두 번 눌러도 화면이 확대되지 않게 */
+  html, body { margin: 0; background: var(--bg); }
+  body {
+    color: var(--fg); font-family: var(--sans); font-size: 13px; line-height: 1.45;
+    letter-spacing: -0.01em; -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent;
+  }
+  button { font: inherit; color: inherit; cursor: pointer; }
+
+  button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+  dialog:focus, dialog:focus-visible { outline: none; }   /* 창 안에서 누른 것이 다시 그려지면 초점이 창 자체로 가서 사파리가 파란 테두리를 그린다 */
+
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
